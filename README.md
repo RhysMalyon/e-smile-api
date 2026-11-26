@@ -25,6 +25,7 @@ app/
 ├── core/
 │   ├── config.py             # Settings hierarchy (pydantic-settings)
 │   ├── exceptions.py         # domain_exception_handler — the one shared handler for all domain exceptions
+│   ├── mail.py               # send_email() — aiosmtplib sender; logs and swallows failures; honours MAIL__ENABLED
 │   ├── types.py              # HourAlignedDatetime — shared Pydantic type (naive, on the hour)
 │   ├── database.py           # DatabaseService — aiomysql pool singleton + ContextVar transaction guard
 │   ├── dependencies.py       # get_transaction() — DI-based connection/transaction yield
@@ -57,6 +58,7 @@ app/
 │   ├── service.py            # book_appointment(), get_availability(), get_appointments_in_range()
 │   ├── repository.py         # PyPika queries; 1062 on `date` -> SlotUnavailableError
 │   ├── schemas.py            # Appointment, PublicAppointmentResponse, CreateAppointmentRequest
+│   ├── notifications.py      # Booking emails: pure builders (customer confirmation, business notice) + notify_booking()
 │   ├── scheduling.py         # Business-hours config: slot hours, lunch, closed weekdays, Japanese holidays
 │   └── exceptions.py         # AppointmentNotFoundError (404), InvalidSlotError (422), SlotUnavailableError (409), InvalidDateRangeError (422)
 ├── time_off/
@@ -69,6 +71,7 @@ app/
     ├── login_test.py         # Manual integration test: insert user → login → rollback
     ├── refresh_test.py       # Manual integration test: login → refresh → reuse detection → rollback
     ├── appointments_test.py  # Manual integration test: booking rules, price snapshot, tel note, time-off conflicts → rollback
+    ├── mail_test.py          # Manual test: email builders (escaping, header safety), sender (TLS mode, failures), notify_booking — no DB, no real mail
     ├── customers_test.py     # Manual integration test: customers CRUD, kanji/furigana round trip, 409s → rollback
     └── time_off_test.py      # Manual integration test: time_off CRUD + overlap edges → rollback
 ```
@@ -138,11 +141,12 @@ CORS__ALLOWED_METHODS=["GET","POST","PUT","PATCH","DELETE"]
 CORS__EXPOSE_HEADERS=["Content-Disposition"]
 
 # Mail
-MAIL__HOST=
-MAIL__SERVICE=
-MAIL__PORT=
-MAIL__USER=
-MAIL__PASSWORD=
+MAIL__HOST=smtp.gmail.com
+MAIL__PORT=465                       # 465 = implicit TLS, 587 = STARTTLS. Anything else is rejected at startup
+MAIL__USER=                          # SMTP login, also the From address
+MAIL__PASSWORD=                      # for Gmail, an app password
+MAIL__NOTIFICATION_EMAIL=            # where new-booking notices to the business go. Required when MAIL__ENABLED is true
+MAIL__ENABLED=True                   # False = log emails instead of sending (dev, Bruno, manual runs)
 ```
 
 `AuthSettings` (role → permission mapping) is **not** environment-driven — it's hardcoded in `app/core/permissions.py` and wired into config via a `BaseModel` default. No `AUTH__*` env vars exist or are needed.
@@ -181,6 +185,7 @@ bcrypt==5.0.0
 PyJWT==2.13.0
 email-validator==2.3.0
 holidays==0.108
+aiosmtplib==5.1.3
 ```
 
 Regenerate with `pip freeze > requirements.txt` after adding or upgrading packages.
@@ -276,6 +281,17 @@ Decisions that aren't obvious from reading the code alone — worth knowing befo
 - Existing customer (matched by email): reused unchanged. If the submitted `tel` differs, a note is written to `appointments.admin_notes`. Phone numbers are compared by digits only, so `090-1234-5678` and `09012345678` do not raise a note.
 - `price_at_booking` is copied from `courses.price` at booking time; later price edits don't change it.
 - Not done yet: rate limiting or spam protection on this public endpoint, and a retry if two requests create the same new customer email at the same instant (the second would get a 409).
+
+### Notifications (booking emails)
+
+- After a successful booking, `notify_booking` sends two Japanese text + HTML emails: a **confirmation to the customer** and a **new-booking notice to `MAIL__NOTIFICATION_EMAIL`**. The business notice includes the `admin_notes` tel-mismatch note when there is one. Content is built from the booking itself (`courses.name`, `price_at_booking`), not hardcoded per course. The shop phone number and admin URL are constants at the top of `appointments/notifications.py`.
+- **Failures never affect a booking.** `core/mail.py::send_email` catches everything and logs it. There is no retry or queue, so an email lost to a restart or an outage is only visible in the logs. Revisit (e.g. a `notified_at` column) if that is not enough.
+- **Sent from the router, after the response**, via `BackgroundTasks`. The service returns a `BookedAppointment` (appointment, course, customer) and the router builds the public response from it and queues the emails, so scripts that call the service never send mail.
+- **The booking route uses `Depends(get_transaction, scope="function")`.** With FastAPI's default scope, the yield-dependency exit code (the **commit**) runs *after* the response is sent and *after* background tasks, so an email could go out before the commit and the DB connection and slot lock would stay open during the SMTP call. `scope="function"` commits as soon as the handler returns. This was verified on FastAPI 0.156.4 (order: commit, response, email); re-check it if FastAPI is upgraded. The other routes still use the default scope, which means their response is also sent slightly before the commit. Switching them is a mechanical change if that ever matters.
+- Everything a customer typed is `html.escape`d in the HTML body, subjects have whitespace collapsed (no header injection), and the `tel:` link keeps only digits and `+`.
+- **Set `MAIL__ENABLED=False` outside production**, so Bruno runs and manual testing don't send real mail.
+- **Abuse risk:** the public booking form can now cause an email to *any* address, which is an email-bombing vector. Rate limiting and a per-email booking cap (see "Not done yet" under Booking) should be in place before this is enabled on a public deployment.
+- `MailSettings` rejects ports other than 465/587 and a missing `MAIL__NOTIFICATION_EMAIL` when enabled. `Settings` sets `hide_input_in_errors`, so a failed validation no longer prints values such as passwords or private keys.
 
 ### Availability (`GET /availability?start=YYYY-MM-DD&end=YYYY-MM-DD`)
 

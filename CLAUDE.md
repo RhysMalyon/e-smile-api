@@ -24,3 +24,17 @@ FastAPI backend for a teeth-whitening business (not a dental practice). Read `RE
 - **Schemas:** a full-row model (e.g. `Course`) reused as `response_model` wherever the whole row is returned. A separate model only where the shape genuinely differs (e.g. `PublicCourseResponse`). `Create...Request` / `Update...Request` have `Field` constraints mirroring DB limits. Update requests have an "at least one field" `model_validator`. The service takes request schemas directly. A separate Payload model is only for real divergence (e.g. session-derived fields).
 - All routes use `get_transaction`, including reads. `database.py` has `FOUND_ROWS` (so `rowcount` means rows matched), a `BaseException` rollback with a bare `raise`, `charset` from settings, and an optional SSL context from `DB__SSL_CA` / `DB__SSL_VERIFY`.
 - No pytest yet. Testing is rollback-wrapped scripts in `app/scripts/` plus a Bruno collection for HTTP checks.
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in GitHub Issues (`RhysMalyon/e-smile-api`) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-label vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
