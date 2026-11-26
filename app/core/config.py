@@ -1,6 +1,6 @@
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.permissions import ROLE_PERMISSIONS, Permission, Role
@@ -54,14 +54,38 @@ class JwtSettings(BaseModel):
 
 class MailSettings(BaseModel):
     host: str
-    service: str
     port: int
     user: str
     password: str
+    # Booking notices to the business go here; the SMTP `user` is only the sender.
+    notification_email: Optional[EmailStr] = None
+    # False = log emails instead of sending them (dev, Bruno, manual runs).
+    enabled: bool = True
+
+    @field_validator("port")
+    @classmethod
+    def validate_port(cls, value: int) -> int:
+        # 465 = implicit TLS, 587 = STARTTLS. Anything else could send credentials unencrypted.
+        if value not in (465, 587):
+            raise ValueError("MAIL__PORT must be 465 (implicit TLS) or 587 (STARTTLS)")
+        return value
+
+    @model_validator(mode="after")
+    def validate_notification_email(self):
+        if self.enabled and self.notification_email is None:
+            raise ValueError("MAIL__NOTIFICATION_EMAIL is required when MAIL__ENABLED is true")
+        return self
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_nested_delimiter="__")
+    # hide_input_in_errors: a failed validation would otherwise print the offending values,
+    # which here include passwords and private keys.
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore",
+        env_nested_delimiter="__",
+        hide_input_in_errors=True,
+    )
 
     app: AppSettings
     auth: AuthSettings = Field(default_factory=AuthSettings)

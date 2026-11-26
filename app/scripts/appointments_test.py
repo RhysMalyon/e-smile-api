@@ -34,6 +34,11 @@ class RollbackTestTransaction(Exception):
     pass
 
 
+async def book(conn, request):
+    """Books and returns just the appointment row; the service returns the full BookedAppointment."""
+    return (await book_appointment(conn, request)).appointment
+
+
 def customer(tel: str = "090-1234-5678") -> CreateCustomerRequest:
     return CreateCustomerRequest(
         email="booking@example.com",
@@ -77,28 +82,30 @@ async def main():
             )
 
             # New customer is created; price is snapshotted; response hides admin fields.
-            first = await book_appointment(conn, booking(10, course.id))
+            booked = await book_appointment(conn, booking(10, course.id))
+            first = booked.appointment
             assert first.price_at_booking == 5000 and first.date == day.replace(hour=10)
-            assert not hasattr(first, "admin_notes") and not hasattr(first, "customer_id")
+            assert booked.course.id == course.id and booked.customer.email == "booking@example.com"
+            assert booked.appointment.customer_id == booked.customer.id
             stored = await get_by_id(conn, first.id)
             assert stored.admin_notes is None and stored.customer_id is not None
 
             # Later course price changes don't touch the snapshot.
             await update_course(conn, course.id, UpdateCourseRequest(price=9000))
             assert (await get_by_id(conn, first.id)).price_at_booking == 5000
-            second = await book_appointment(conn, booking(11, course.id))
+            second = await book(conn, booking(11, course.id))
             assert second.price_at_booking == 9000
 
             # Same email reuses the customer; same number in another format adds no note.
             assert (await get_by_id(conn, second.id)).customer_id == stored.customer_id
             assert (await get_by_id(conn, second.id)).admin_notes is None
-            await book_appointment(conn, booking(13, course.id, tel="09012345678"))
+            await book(conn, booking(13, course.id, tel="09012345678"))
             assert (
                 len([c for c in await get_customers(conn) if c.email == "booking@example.com"]) == 1
             )
 
             # A genuinely different number is noted, and the stored customer is not overwritten.
-            mismatch = await book_appointment(conn, booking(14, course.id, tel="080-9999-0000"))
+            mismatch = await book(conn, booking(14, course.id, tel="080-9999-0000"))
             notes = (await get_by_id(conn, mismatch.id)).admin_notes
             assert "090-1234-5678" in notes and "080-9999-0000" in notes
             assert (await get_customer_by_email(conn, "booking@example.com")).tel == "090-1234-5678"
@@ -224,7 +231,7 @@ async def main():
             assert (
                 await get_customer_by_email(conn, "booking@example.com")
             ).id == stored.customer_id
-            rebooked = await book_appointment(conn, booking(14, course.id))
+            rebooked = await book(conn, booking(14, course.id))
             assert rebooked.date == day.replace(hour=14)
 
             # --- Closed dates: Thursdays, Sundays and national holidays only.

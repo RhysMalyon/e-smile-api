@@ -20,8 +20,8 @@ from app.appointments.repository import (
 from app.appointments.scheduling import is_bookable_slot, is_closed_day, shop_now
 from app.appointments.schemas import (
     Appointment,
+    BookedAppointment,
     CreateAppointmentRequest,
-    PublicAppointmentResponse,
 )
 from app.courses.exceptions import CourseNotFoundError
 from app.courses.service import get_course_by_id
@@ -49,7 +49,7 @@ def _tel_mismatch_note(stored_tel: str, submitted_tel: str) -> Optional[str]:
 
 async def book_appointment(
     conn: Connection, request: CreateAppointmentRequest
-) -> PublicAppointmentResponse:
+) -> BookedAppointment:
     slot = request.date
 
     if not is_bookable_slot(slot):
@@ -88,7 +88,7 @@ async def book_appointment(
 
     appointment = await get_by_id(conn, appointment_id)
 
-    return PublicAppointmentResponse.model_validate(appointment, from_attributes=True)
+    return BookedAppointment(appointment=appointment, course=course, customer=customer)
 
 
 async def get_appointments_in_range(

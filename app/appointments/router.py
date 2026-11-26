@@ -3,8 +3,9 @@ from datetime import date
 from typing import List
 
 from aiomysql import Connection
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, BackgroundTasks, Depends, status
 
+from app.appointments.notifications import notify_booking
 from app.appointments.schemas import (
     Appointment,
     CreateAppointmentRequest,
@@ -30,9 +31,20 @@ logger = logging.getLogger(__name__)
 # Public: this is the booking form, so there is no permission dependency.
 @router.post("", response_model=PublicAppointmentResponse, status_code=status.HTTP_201_CREATED)
 async def book_appointment(
-    request: CreateAppointmentRequest, conn: Connection = Depends(get_transaction)
+    request: CreateAppointmentRequest,
+    background_tasks: BackgroundTasks,
+    # scope="function" makes the transaction commit as soon as this handler returns, i.e. before
+    # the response is sent and before the background task runs. With the default scope, FastAPI
+    # commits only after background tasks finish, so emails would go out before the commit and
+    # the connection and slot lock would stay open for the whole SMTP round trip.
+    conn: Connection = Depends(get_transaction, scope="function"),
 ):
-    return await book_appointment_service(conn, request)
+    booked = await book_appointment_service(conn, request)
+
+    # Sent after the response, so a slow or failing mail server never delays or fails a booking.
+    background_tasks.add_task(notify_booking, booked)
+
+    return PublicAppointmentResponse.model_validate(booked.appointment, from_attributes=True)
 
 
 @router.get(

@@ -4,7 +4,8 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from app.core.types import HourAlignedDatetime
-from app.customers.schemas import CreateCustomerRequest
+from app.courses.schemas import Course
+from app.customers.schemas import CreateCustomerRequest, Customer
 
 
 class Appointment(BaseModel):
@@ -31,3 +32,12 @@ class CreateAppointmentRequest(BaseModel):
     course_id: int = Field(gt=0)
     date: HourAlignedDatetime
     customer: CreateCustomerRequest
+
+
+class BookedAppointment(BaseModel):
+    """Everything a completed booking produced. Internal: the router turns it into the public
+    response and the notification emails."""
+
+    appointment: Appointment
+    course: Course
+    customer: Customer
